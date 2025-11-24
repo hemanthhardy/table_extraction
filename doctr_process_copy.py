@@ -374,13 +374,8 @@ def auto_split_space_merge_table(text_layout, word_entries, multi_line_threshold
             table.append(cols)
         # print(table,'\n',len(table))
         merged_cols = [' '.join(filter(None,col)) for col in zip(*table)]
-        # print('\n==================================================\n',merged_cols,'\n',len(merged_cols))
+        print('\n==================================================\n',merged_cols,'\n',len(merged_cols))
         merged_table.append(merged_cols)
-        # df = pd.DataFrame(merged_table)
-        # df.columns = df.iloc[0]
-        # df = df[1:]
-        # df = df.reset_index(drop=True)
-        # print(df)
 
     # Convert to DataFrame for easy handling
     df = pd.DataFrame(merged_table)
@@ -430,11 +425,17 @@ def remove_line(text_layout,text_lines,check_words):
     return '\n'.join(lines)
 
 
-def join_words(text_layout,w1,w2,start=0):
-    w1_index = text_layout.find(w1,start)
+def join_words(text_layout,w1,w2,start=0,instance=1):
+    count = 0
+    while count < instance:
+        w1_index = text_layout.find(w1,start)
+        start = w1_index+5
+        count+=1
     w2_index = text_layout.find(w2,w1_index)
     word = w1+w2
-    if w1_index !=-1 and w2_index !=1:
+    print('Word _ index : ',w1_index,w2_index, w1,w2, w1_index-w2_index)
+    if w1_index !=-1 and w2_index !=1 and abs(w1_index-w2_index) < 20:  # w1 and w2 index must be closer(less that 30 chars) else not merge
+        print('Word _ index : ',w1_index,w2_index, w1,w2)
         len2_replace = w2_index+len(w2)-w1_index
         replace_w = word + (len2_replace-len(word) if len2_replace-len(word) > 0 else 0)*' '
         # print('word_idxs : ',w1_index,w2_index,'replacearea_len , word_len: ',len2_replace,len(word),replace_w)  ## print to debug - much needed..
@@ -477,10 +478,52 @@ def find_table_bottom(text_layout,text_lines,clear_words):
         # print(bottom_line_idx+1)
     return text_layout
 
+def find_right_margin(text_layout,text_lines,clear_words):
+    # clear_words = [s[::-1] for s in clear_words] # reserving the word chars in the list
+    right_margin_idx = 10000
+    for idx, line in enumerate(text_layout.split('\n')):
+        for w in clear_words:
+            w1_index = line.find(w)
+            # print('right margin : ',right_margin_idx)
+            if w1_index >1:
+                right_margin_idx = min(w1_index,right_margin_idx)
+    if right_margin_idx != 10000:
+        text_layout = '\n'.join([i[:right_margin_idx] for i in text_layout.split('\n')])
+    return text_layout
+
+def merge_df_columns(df,col_name,merge='right'):
+    column_names_list = df.columns.tolist()
+    start_idx = df.columns.get_loc(col_name)
+    end_idx = start_idx
+    if merge == 'right':
+        if end_idx+1 < len(column_names_list):
+            end_idx+=1
+            while column_names_list[end_idx] =='':
+                if end_idx+1 < len(column_names_list):
+                    end_idx+=1
+                else:
+                    break
+            if start_idx < end_idx:
+                df[col_name] = df.iloc[:,start_idx:end_idx].apply(lambda x: ' '.join(x.dropna().astype(str)),axis=1)
+    elif merge == 'left':
+        if start_idx-1 > -1:
+            start_idx-=1
+            while column_names_list[start_idx] =='':
+                if start_idx-1 > -1:
+                    start_idx-=1
+                else:
+                    break
+            if start_idx < end_idx:
+                df[col_name] =  df.iloc[:,start_idx:end_idx].apply(lambda x: ' '.join(x.dropna().astype(str)),axis=1)
+    else:
+        print('ERROR : Incorrect mergeside argument given, either "right or "left"...')
+    return df
+
+
 def get_transaction_table_data(image_path):
     ocr_output = doctr_get_ocr_output(image_path)
     canvas_width = 350
-    text_layout,text_lines = get_ocr2_text_layout(ocr_output,image_path,canvas_width,y_threshold=0.01)
+    text_layout,text_lines = get_ocr2_text_layout(ocr_output,image_path,canvas_width,y_threshold=0.02)
     # print('raw - text : ',text_layout,'\n-------------\n')
     ## eleminate lines -------------------------------------
     check_words = ['Created','Date','CPT4','Deductible','Reason', 'Credit','Tooth','Surface','Tot']
@@ -728,31 +771,110 @@ def get_grs_primesuit_table_data(image_path):
         })
     return df_selected
 
+
+def get_remitance_details_table_data(image_path):
+    ocr_output = doctr_get_ocr_output(image_path)
+    # print(ocr_output)
+
+    canvas_width = 280
+    text_layout,text_lines,word_entries = get_ocr2_text_layout(ocr_output,image_path,canvas_width,y_threshold=0.0)
+    ## eleminate lines -------------------------------------
+    check_words = ['Payment']
+    text_layout = find_header_line(text_layout,check_words)
+
+    clear_words = ['Items','per','page']   ## give in words from bottom line order - one word for each line
+    text_layout = find_table_bottom(text_layout,text_lines,clear_words)
+
+    ## join words
+    text_layout = join_words(text_layout,'Org','Name')
+    text_layout = join_words(text_layout,'Payment','Method')
+    text_layout = join_words(text_layout,'Payment','Reference',instance=2)
+    text_layout = join_words(text_layout,'Issued','Date')
+    text_layout = join_words(text_layout,'Invoice','No')
+    text_layout = join_words(text_layout,'Claim','No')
+    text_layout = join_words(text_layout,'Customer','Name')
+
+    ## Find the column name with combination - fuzzy search like
+    print('raw - text1 :\n ',text_lines,'\n-------------\n')
+    print('raw - text2 :\n',text_layout,'\n-------------\n')
+
+    clear_words_rightside = ['View','Documents','Remittance']   ## give in words from bottom line order - one word for each line
+    text_layout = find_right_margin(text_layout,text_lines,clear_words_rightside)
+    print('raw - text3 :\n',text_layout,'\n-------------\n')
+    ### -----------------------------------------------------
+
+    df = textlayout2_merge_json(text_layout,word_entries,multi_line_threshold=0.03)
+    column_names_list = df.columns.tolist()
+    print(df)
+    # print(df)
+    print('Column names list : ', df.columns.tolist())
+    column_name_2extract = ['OrgName', 'IssuedDate','InvoiceNo', 'ClaimNo', 'CustomerName', 'Amount','Status','Comments']
+    if len(set(column_name_2extract) & set(column_names_list)) < 8:
+        second_row_content =  df.iloc[1].tolist()
+        print(second_row_content)
+        first_row_content = df.iloc[0].tolist()
+        if 'Method' in second_row_content:
+            result_list = [str(column_names_list[i]) + str(first_row_content[i]) + str(second_row_content[i]) for i in range(min(len(column_names_list), len(first_row_content)))]
+            df.columns = result_list
+            df = df.iloc[2:,:]
+        else:
+            result_list = [str(column_names_list[i]) + str(first_row_content[i]) for i in range(min(len(column_names_list), len(first_row_content)))]
+            df.columns = result_list
+            df = df.iloc[1:,:]
+
+    df = merge_df_columns(df,col_name='OrgName',merge='right')
+    df = merge_df_columns(df,col_name='CustomerName',merge='right')
+    df = merge_df_columns(df,col_name='Comments',merge='right')
+
+    column_names_list = df.columns.tolist()
+    print('Column names list : ', df.columns.tolist())
+
+    tasktype = [i for i in column_names_list if 'Reference' in i][0]
+    ## Select desired columns
+    df_selected = df[['OrgName', 'PaymentMethod', tasktype, 'IssuedDate','InvoiceNo', 'ClaimNo', 'CustomerName', 'Amount','Status','Comments']]
+    # print('Column names list : ', df_selected.columns.tolist())
+    df_selected = df_selected.rename(columns={
+        'OrgName': 'Org Name',
+        'PaymentMethod': 'Payment Method',
+        tasktype: 'Payment Reference #',
+        'IssueDate' : 'Issue Date',
+        'InvoiceNo' : 'Invoice No',
+        'ClaimNo' : 'Claim No',
+        'CustomerName' : 'Customer Name',
+        'Amount' : 'Amount',
+        'Status' : 'Status',
+        'Comments' : 'Comments'        
+        })
+    return df_selected
+
+
 ### ----------------------------------------- to run a single image --------------------------------------------------------------------
 # image_path = 'tables_ocr_samples/copy/Transaction/t9.jpg'
 # image_path = 'tables_ocr_samples/copy/Encounter_Details/t10.jpg'   # working fine
 # image_path = 'tables_ocr_samples/copy/Encounter_claim/t8.jpg'   # working fine
 # image_path = 'tables_ocr_samples/multi-lines/t6.jpg'
-image_path = 'tables_ocr_samples/multi-lines/t11.jpg'
+image_path = 'tables_ocr_samples/multi-lines/t10.jpg'
 
 
 # df = get_grs_table_data(image_path)
-df = get_grs_primesuit_table_data(image_path)
+# df = get_grs_primesuit_table_data(image_path)
 # df = get_transaction_table_data(image_path)
 # df = get_encounter_details_table_data(image_path)  # working fine
 # df = get_encounter_claim_table_data(image_path)   #working fine
+df = get_remitance_details_table_data(image_path)
+
 
 print(df)
-combined_row = df.astype(str).agg(' || '.join)
-combined_df = pd.DataFrame([combined_row])
-print(combined_df)
-combined_df.to_csv('combined_output.csv', index=False)
-## ------------------------------------------------------------------------------------------------------------------------
+# combined_row = df.astype(str).agg(' || '.join)
+# combined_df = pd.DataFrame([combined_row])
+# print(combined_df)
+# combined_df.to_csv('combined_output.csv', index=False)
+# ------------------------------------------------------------------------------------------------------------------------
 
 # # Folder containing images
-# table = 'details'   # 'transaction' or 'claim' or 'details'
+# table = 'remitance'   # 'transaction' or 'claim' or 'details'
 # # input_folder = "tables_ocr_samples/test-output/Encounter_claim"
-# input_folder = "tables_ocr_samples/test-output/Encounter_Details"
+# input_folder =  'tables_ocr_samples/multi-lines/'
 # # input_folder = "tables_ocr_samples/test-output/Transaction"
 
 # output_folder = input_folder
@@ -782,12 +904,13 @@ combined_df.to_csv('combined_output.csv', index=False)
 #             df = get_encounter_claim_table_data(image_path)   #working fine
 #         elif table == 'details':
 #             df = get_encounter_details_table_data(image_path)  # working fine
+#         elif table == 'remitance':
+#             df = get_remitance_details_table_data(image_path)
 #         else:
 #             print("Invalid table process name ............")
-#         combined_row = df.astype(str).agg(' || '.join)
-#         combined_df = pd.DataFrame([combined_row])
-#         # print(combined_df)
-#         # Save the DataFrame
-#         combined_df.to_csv(csv_path, index=False)
+#         # combined_row = df.astype(str).agg(' || '.join)
+#         # combined_df = pd.DataFrame([combined_row])
+#         # combined_df.to_csv(csv_path, index=False)
+#         df.to_csv(csv_path, index=False)
         
 #         print(f"✅ Saved: {csv_path}")
